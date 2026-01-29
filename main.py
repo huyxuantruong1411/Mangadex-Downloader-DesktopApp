@@ -2,6 +2,8 @@ import os
 import sys
 import hashlib
 import shutil
+import re 
+import uuid # Import module uuid
 
 # =================================================================================
 # FIX LỖI TCL/TK (Environment Fix)
@@ -24,7 +26,6 @@ import customtkinter as ctk
 import threading
 import tkinter.messagebox as messagebox
 import concurrent.futures
-import uuid
 from PIL import Image
 from mangadex_api import MangaDexAPI
 from utils import clean_filename, create_folder, load_image_from_url
@@ -38,14 +39,14 @@ COLOR_HEADER_BG = ("#CCCCCC", "#1A1A1A")
 COLOR_ACCENT = "#1f6aa5"
 COLOR_DELETE = "#c0392b"
 COLOR_KEEP = "#27ae60"
+COLOR_CONVERT = "#d35400" # Màu cam cho convert
 
-# --- HELPER FUNCTIONS FOR HASHING ---
+# --- HELPER FUNCTIONS ---
 def get_file_hash(filepath):
     """Tính MD5 hash của file để so sánh nội dung."""
     hasher = hashlib.md5()
     try:
         with open(filepath, 'rb') as f:
-            # Đọc chunk lớn hơn (64KB -> 128KB) để tối ưu I/O
             buf = f.read(131072) 
             while len(buf) > 0:
                 hasher.update(buf)
@@ -53,6 +54,16 @@ def get_file_hash(filepath):
         return hasher.hexdigest()
     except:
         return None
+
+def is_uuid_filename(filename):
+    """
+    Kiểm tra xem filename (không tính extension) có phải là UUID/Hex không.
+    UUID4 hex: 32 ký tự a-f, 0-9.
+    """
+    name, _ = os.path.splitext(filename)
+    # Pattern: 32 ký tự hex (format của uuid.uuid4().hex) HOẶC 36 ký tự có gạch nối
+    pattern = r'^([a-f0-9]{32}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$'
+    return bool(re.match(pattern, name, re.IGNORECASE))
 
 def format_bytes(size):
     power = 2**10
@@ -63,31 +74,25 @@ def format_bytes(size):
         n += 1
     return f"{size:.2f} {power_labels[n]}B"
 
-# --- COMPONENT: DUPLICATE ROW ---
+# --- COMPONENT: DUPLICATE ROW (TAB 2) ---
 class DuplicateGroupRow(ctk.CTkFrame):
-    """Hiển thị một nhóm ảnh trùng nhau trong tab Cleaner."""
     def __init__(self, master, hash_val, file_paths, on_action_callback, **kwargs):
         super().__init__(master, fg_color=COLOR_CARD_BG, corner_radius=8, border_width=1, border_color=("#AAA", "#333"), **kwargs)
         self.hash_val = hash_val
-        self.file_paths = file_paths # List các đường dẫn đầy đủ
+        self.file_paths = file_paths 
         self.on_action = on_action_callback
         
         self.grid_columnconfigure(1, weight=1)
 
-        # 1. Thumbnail (Lấy ảnh đầu tiên làm mẫu)
+        # Thumbnail
         self.img_label = ctk.CTkLabel(self, text="", width=60, height=85, fg_color=("#DDD", "#111"), corner_radius=5)
         self.img_label.grid(row=0, column=0, rowspan=2, padx=10, pady=10)
-        
-        # Load thumbnail
         threading.Thread(target=self._load_thumb, daemon=True).start()
 
-        # 2. Thông tin
+        # Info
         file_count = len(file_paths)
-        try:
-            file_size = os.path.getsize(file_paths[0])
-        except: 
-            file_size = 0
-        
+        try: file_size = os.path.getsize(file_paths[0])
+        except: file_size = 0
         total_saved = file_size * (file_count - 1)
         
         info_text = f"Found {file_count} copies"
@@ -101,7 +106,7 @@ class DuplicateGroupRow(ctk.CTkFrame):
         self.lbl_detail = ctk.CTkLabel(self, text=detail_text, font=("Roboto", 11), text_color="gray", anchor="nw", justify="left")
         self.lbl_detail.grid(row=1, column=1, sticky="nw", padx=(0, 10), pady=(0, 10))
 
-        # 3. Action Buttons
+        # Buttons
         self.btn_frame = ctk.CTkFrame(self, fg_color="transparent")
         self.btn_frame.grid(row=0, column=2, rowspan=2, padx=10)
 
@@ -122,10 +127,60 @@ class DuplicateGroupRow(ctk.CTkFrame):
                 self.after(0, lambda: self.img_label.configure(image=ctk_img))
         except: pass
 
+# --- COMPONENT: NON-UUID ROW (TAB 3 - NEW) ---
+class NonUuidRow(ctk.CTkFrame):
+    """Hiển thị một Chapter chứa các file chưa đặt tên chuẩn UUID."""
+    def __init__(self, master, folder_path, files, on_action_callback, **kwargs):
+        super().__init__(master, fg_color=COLOR_CARD_BG, corner_radius=8, border_width=1, border_color=("#AAA", "#333"), **kwargs)
+        self.folder_path = folder_path
+        self.files = files # List các file cần đổi tên trong folder này
+        self.on_action = on_action_callback
+        
+        self.grid_columnconfigure(1, weight=1)
 
-# --- COMPONENT: MANGA SEARCH ROW ---
+        # Icon/Thumbnail (Lấy file đầu tiên chưa chuẩn hóa)
+        self.img_label = ctk.CTkLabel(self, text="", width=60, height=85, fg_color=("#DDD", "#111"), corner_radius=5)
+        self.img_label.grid(row=0, column=0, rowspan=2, padx=10, pady=10)
+        threading.Thread(target=self._load_thumb, daemon=True).start()
+
+        # Info extraction
+        manga_name = os.path.basename(os.path.dirname(folder_path))
+        chap_name = os.path.basename(folder_path)
+        
+        # Info Labels
+        self.lbl_info = ctk.CTkLabel(self, text=f"{manga_name} \n> {chap_name}", font=("Roboto", 13, "bold"), anchor="w", justify="left")
+        self.lbl_info.grid(row=0, column=1, sticky="sw", padx=(0, 10), pady=(10, 0))
+
+        detail_txt = f"Non-UUID Files: {len(files)}\nExamples: {', '.join([os.path.basename(f) for f in files[:3]])}..."
+        self.lbl_detail = ctk.CTkLabel(self, text=detail_txt, font=("Roboto", 11), text_color="gray", anchor="nw", justify="left")
+        self.lbl_detail.grid(row=1, column=1, sticky="nw", padx=(0, 10), pady=(0, 10))
+
+        # Buttons
+        self.btn_frame = ctk.CTkFrame(self, fg_color="transparent")
+        self.btn_frame.grid(row=0, column=2, rowspan=2, padx=10)
+
+        # Nút Convert Chapter
+        self.btn_chap = ctk.CTkButton(self.btn_frame, text="Convert Chapter", width=120, fg_color=COLOR_CONVERT, 
+                                      command=lambda: self.on_action("convert_chapter", self.folder_path))
+        self.btn_chap.pack(pady=2)
+
+        # Nút Convert Manga (Cha)
+        self.btn_manga = ctk.CTkButton(self.btn_frame, text="Convert Manga", width=120, fg_color="#7f8c8d", hover_color="#555",
+                                      command=lambda: self.on_action("convert_manga", self.folder_path))
+        self.btn_manga.pack(pady=2)
+
+    def _load_thumb(self):
+        try:
+            if self.files and os.path.exists(self.files[0]):
+                pil_img = Image.open(self.files[0])
+                pil_img.thumbnail((60, 85))
+                ctk_img = ctk.CTkImage(light_image=pil_img, dark_image=pil_img, size=pil_img.size)
+                self.after(0, lambda: self.img_label.configure(image=ctk_img))
+        except: pass
+
+
+# --- COMPONENT: MANGA SEARCH ROW (TAB 1) ---
 class MangaRow(ctk.CTkFrame):
-    """Giao diện thẻ hiển thị một bộ truyện trong danh sách kết quả (Tab Search)."""
     def __init__(self, master, manga_data, on_click_callback, search_query="", **kwargs):
         super().__init__(master, fg_color=COLOR_CARD_BG, corner_radius=8, border_width=1, border_color=("#AAA", "#333"), **kwargs)
         self.manga_data = manga_data
@@ -139,8 +194,6 @@ class MangaRow(ctk.CTkFrame):
 
         # 2. Thông tin chính
         title_text = f"{manga_data['title']}"
-        
-        # Logic Alt Title
         if search_query and search_query.lower() not in title_text.lower():
             matched_alt = None
             for alt in manga_data.get('alt_titles', []):
@@ -193,7 +246,7 @@ class MangaRow(ctk.CTkFrame):
 class MangaApp(ctk.CTk):
     def __init__(self):
         super().__init__()
-        self.title("MangaDex Downloader Pro + Cleaner (Accelerated)")
+        self.title("MangaDex Downloader Pro + Utils")
         self.geometry("1200x850") 
         
         self.api = MangaDexAPI()
@@ -201,8 +254,9 @@ class MangaApp(ctk.CTk):
         self.search_results = []
         self.is_downloading = False
         
-        # Data for cleaner
-        self.duplicate_groups = {} # {hash: [path1, path2, ...]}
+        # Data
+        self.duplicate_groups = {} 
+        self.non_uuid_groups = {} # {folder_path: [file_path1, file_path2]}
 
         self._setup_ui()
 
@@ -247,7 +301,7 @@ class MangaApp(ctk.CTk):
         self.lbl_chap_count = ctk.CTkLabel(self.sidebar, text="Available Chapters: 0", font=("Roboto", 12))
         self.lbl_chap_count.grid(row=5, column=0, padx=20, pady=(5, 10))
 
-        # UUID Toggle
+        # UUID Toggle (cho download mới)
         self.switch_uuid = ctk.CTkSwitch(self.sidebar, text="Use UUID Filenames", font=("Roboto", 12))
         self.switch_uuid.grid(row=6, column=0, padx=20, pady=(0, 10), sticky="ew")
 
@@ -281,28 +335,38 @@ class MangaApp(ctk.CTk):
         
         self.tab_search = self.tab_view.add("Search & Download")
         self.tab_cleaner = self.tab_view.add("Duplicate Cleaner")
+        self.tab_uuid = self.tab_view.add("UUID Converter") # [NEW TAB]
 
         # --- TAB 1: SEARCH & DOWNLOAD LAYOUT ---
+        self._setup_search_ui()
+
+        # --- TAB 2: CLEANER LAYOUT ---
+        self._setup_cleaner_ui()
+
+        # --- TAB 3: UUID CONVERTER LAYOUT ---
+        self._setup_uuid_ui()
+
+        self.log("System Ready.")
+
+    def _setup_search_ui(self):
         self.tab_search.grid_rowconfigure(2, weight=1)
         self.tab_search.grid_columnconfigure(0, weight=1)
-
-        # Top Bar Search
-        self.top_bar = ctk.CTkFrame(self.tab_search, fg_color="transparent")
-        self.top_bar.grid(row=0, column=0, sticky="ew", pady=(0, 10))
-        ctk.CTkLabel(self.top_bar, text="Search Results", font=("Roboto", 20, "bold")).pack(side="left")
         
-        self.opt_sort = ctk.CTkOptionMenu(self.top_bar, width=150, values=["Relevance", "Rating", "Follows", "Year"], command=self.sort_results)
+        # Top Bar
+        top_bar = ctk.CTkFrame(self.tab_search, fg_color="transparent")
+        top_bar.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        ctk.CTkLabel(top_bar, text="Search Results", font=("Roboto", 20, "bold")).pack(side="left")
+        self.opt_sort = ctk.CTkOptionMenu(top_bar, width=150, values=["Relevance", "Rating", "Follows", "Year"], command=self.sort_results)
         self.opt_sort.pack(side="right")
-        ctk.CTkLabel(self.top_bar, text="Sort by: ", font=("Roboto", 12)).pack(side="right", padx=5)
+        ctk.CTkLabel(top_bar, text="Sort by: ", font=("Roboto", 12)).pack(side="right", padx=5)
 
         # Table Header
-        self.table_header = ctk.CTkFrame(self.tab_search, height=35, fg_color=COLOR_HEADER_BG, corner_radius=5)
-        self.table_header.grid(row=1, column=0, sticky="ew", pady=(0, 5))
-        self.table_header.grid_columnconfigure(1, weight=1) 
-        
-        headers = [("Cover", 80, 0), ("Title / Info", 0, 1), ("Year", 80, 2), ("Rating", 80, 3), ("Follows", 100, 4), ("Action", 110, 5)]
-        for text, width, col in headers:
-            lbl = ctk.CTkLabel(self.table_header, text=text, font=("Roboto", 12, "bold"))
+        header = ctk.CTkFrame(self.tab_search, height=35, fg_color=COLOR_HEADER_BG, corner_radius=5)
+        header.grid(row=1, column=0, sticky="ew", pady=(0, 5))
+        header.grid_columnconfigure(1, weight=1) 
+        cols = [("Cover", 80, 0), ("Title / Info", 0, 1), ("Year", 80, 2), ("Rating", 80, 3), ("Follows", 100, 4), ("Action", 110, 5)]
+        for text, width, col in cols:
+            lbl = ctk.CTkLabel(header, text=text, font=("Roboto", 12, "bold"))
             if width > 0: lbl.configure(width=width)
             lbl.grid(row=0, column=col, padx=5, pady=5, sticky="ew" if width == 0 else "")
 
@@ -311,48 +375,188 @@ class MangaApp(ctk.CTk):
         self.scroll_results.grid(row=2, column=0, sticky="nsew")
         self.scroll_results.grid_columnconfigure(0, weight=1)
 
-        # --- TAB 2: CLEANER LAYOUT ---
-        self._setup_cleaner_ui()
-
-        self.log("System Ready.")
-
     def _setup_cleaner_ui(self):
-        """Thiết lập giao diện cho tab Cleaner"""
         self.tab_cleaner.grid_columnconfigure(0, weight=1)
         self.tab_cleaner.grid_rowconfigure(2, weight=1)
-
-        # 1. Cleaner Header & Controls
+        
         ctrl_frame = ctk.CTkFrame(self.tab_cleaner, fg_color="transparent")
         ctrl_frame.grid(row=0, column=0, sticky="ew", pady=10)
-        
         ctk.CTkLabel(ctrl_frame, text="Duplicate Image Detector", font=("Roboto", 20, "bold")).pack(side="left")
-        
-        self.btn_scan = ctk.CTkButton(ctrl_frame, text="SCAN 'output' FOLDER", font=("Roboto", 12, "bold"),
-                                      width=200, height=40, command=self.start_scan_duplicates)
+        self.btn_scan = ctk.CTkButton(ctrl_frame, text="SCAN 'output'", font=("Roboto", 12, "bold"), width=150, height=40, command=self.start_scan_duplicates)
         self.btn_scan.pack(side="right", padx=10)
 
-        # 2. Global Actions
         action_frame = ctk.CTkFrame(self.tab_cleaner, fg_color=COLOR_CARD_BG)
+        action_frame.grid(row=1, column=0, sticky="ew", pady=(0, 10))
+        ctk.CTkLabel(action_frame, text="Global Actions:", font=("Roboto", 12, "bold")).pack(side="left", padx=20, pady=10)
+        ctk.CTkButton(action_frame, text="Keep 1 All", fg_color=COLOR_KEEP, command=lambda: self.apply_all_duplicates("keep_one")).pack(side="left", padx=10)
+        ctk.CTkButton(action_frame, text="Delete All Dupes", fg_color=COLOR_DELETE, command=lambda: self.apply_all_duplicates("delete_all")).pack(side="left", padx=10)
+        
+        self.lbl_scan_status = ctk.CTkLabel(action_frame, text="Ready.", text_color="gray")
+        self.lbl_scan_status.pack(side="right", padx=20)
+
+        self.scroll_cleaner = ctk.CTkScrollableFrame(self.tab_cleaner, label_text="Duplicate Groups", fg_color="transparent")
+        self.scroll_cleaner.grid(row=2, column=0, sticky="nsew")
+        self.scroll_cleaner.grid_columnconfigure(0, weight=1)
+
+    def _setup_uuid_ui(self):
+        """Setup giao diện cho Tab 3: UUID Converter"""
+        self.tab_uuid.grid_columnconfigure(0, weight=1)
+        self.tab_uuid.grid_rowconfigure(2, weight=1)
+
+        # 1. Header & Scan Button
+        ctrl_frame = ctk.CTkFrame(self.tab_uuid, fg_color="transparent")
+        ctrl_frame.grid(row=0, column=0, sticky="ew", pady=10)
+        
+        ctk.CTkLabel(ctrl_frame, text="Filename Standardizer (UUID)", font=("Roboto", 20, "bold")).pack(side="left")
+        
+        self.btn_scan_uuid = ctk.CTkButton(ctrl_frame, text="SCAN NON-UUID FILES", font=("Roboto", 12, "bold"),
+                                           width=200, height=40, fg_color=COLOR_CONVERT, hover_color="#e67e22",
+                                           command=self.start_scan_uuid)
+        self.btn_scan_uuid.pack(side="right", padx=10)
+
+        # 2. Global Actions
+        action_frame = ctk.CTkFrame(self.tab_uuid, fg_color=COLOR_CARD_BG)
         action_frame.grid(row=1, column=0, sticky="ew", pady=(0, 10))
         
         ctk.CTkLabel(action_frame, text="Global Actions:", font=("Roboto", 12, "bold")).pack(side="left", padx=20, pady=10)
         
-        ctk.CTkButton(action_frame, text="Keep 1 for All Groups", fg_color=COLOR_KEEP, hover_color="darkgreen",
-                      command=lambda: self.apply_all_duplicates("keep_one")).pack(side="left", padx=10)
+        # Nút đổi tên toàn bộ
+        self.btn_convert_all = ctk.CTkButton(action_frame, text="CONVERT EVERYTHING TO UUID", 
+                                             fg_color=COLOR_CONVERT, hover_color="#e67e22", width=250,
+                                             command=lambda: self.handle_uuid_action("convert_all", None))
+        self.btn_convert_all.pack(side="left", padx=10)
+        self.btn_convert_all.configure(state="disabled") # Disable khi chưa scan
         
-        ctk.CTkButton(action_frame, text="Delete ALL Duplicates", fg_color=COLOR_DELETE, hover_color="darkred",
-                      command=lambda: self.apply_all_duplicates("delete_all")).pack(side="left", padx=10)
-        
-        self.lbl_scan_status = ctk.CTkLabel(action_frame, text="Ready to scan.", text_color="gray")
-        self.lbl_scan_status.pack(side="right", padx=20)
+        self.lbl_uuid_status = ctk.CTkLabel(action_frame, text="Ready to scan.", text_color="gray")
+        self.lbl_uuid_status.pack(side="right", padx=20)
 
         # 3. Results List
-        self.scroll_cleaner = ctk.CTkScrollableFrame(self.tab_cleaner, label_text="Duplicate Groups Found", fg_color="transparent")
-        self.scroll_cleaner.grid(row=2, column=0, sticky="nsew")
-        self.scroll_cleaner.grid_columnconfigure(0, weight=1)
+        self.scroll_uuid = ctk.CTkScrollableFrame(self.tab_uuid, label_text="Folders with Non-UUID Files", fg_color="transparent")
+        self.scroll_uuid.grid(row=2, column=0, sticky="nsew")
+        self.scroll_uuid.grid_columnconfigure(0, weight=1)
 
-    # --- CLEANER LOGIC ---
+    # --- TAB 3: UUID LOGIC ---
 
+    def start_scan_uuid(self):
+        output_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "output")
+        if not os.path.exists(output_dir):
+            messagebox.showwarning("Warning", "Output folder not found!")
+            return
+        
+        self.btn_scan_uuid.configure(state="disabled", text="SCANNING...")
+        self.btn_convert_all.configure(state="disabled")
+        self.log("Starting UUID scan...")
+        self.lbl_uuid_status.configure(text="Scanning filenames...")
+        
+        # Clear UI cũ
+        for widget in self.scroll_uuid.winfo_children():
+            widget.destroy()
+        
+        threading.Thread(target=self._scan_uuid_thread, args=(output_dir,), daemon=True).start()
+
+    def _scan_uuid_thread(self, root_dir):
+        """Scan tìm các file không phải UUID và gom nhóm theo Folder (Chapter)."""
+        temp_groups = {} # {folder_path: [file_list]}
+        total_files_checked = 0
+        
+        for dirpath, _, filenames in os.walk(root_dir):
+            non_uuid_files = []
+            for f in filenames:
+                if f.lower().endswith(('.png', '.jpg', '.jpeg', '.bmp', '.webp')):
+                    total_files_checked += 1
+                    # Kiểm tra tên file
+                    if not is_uuid_filename(f):
+                        full_path = os.path.join(dirpath, f)
+                        non_uuid_files.append(full_path)
+            
+            if non_uuid_files:
+                temp_groups[dirpath] = non_uuid_files
+
+        # Update UI
+        self.non_uuid_groups = temp_groups
+        self.after(0, lambda: self._render_uuid_results(total_files_checked))
+
+    def _render_uuid_results(self, scanned_count):
+        count_folders = len(self.non_uuid_groups)
+        count_files = sum(len(v) for v in self.non_uuid_groups.values())
+        
+        self.log(f"UUID Scan done. Found {count_files} non-UUID files in {count_folders} folders.")
+        self.lbl_uuid_status.configure(text=f"Found {count_files} non-standard files.")
+        self.btn_scan_uuid.configure(state="normal", text="SCAN NON-UUID FILES")
+        
+        if count_files > 0:
+            self.btn_convert_all.configure(state="normal")
+        else:
+            ctk.CTkLabel(self.scroll_uuid, text="All files are already UUIDs! Good job!", font=("Roboto", 16)).pack(pady=50)
+            return
+
+        # Render list (group by chapter folder)
+        for folder, files in self.non_uuid_groups.items():
+            NonUuidRow(self.scroll_uuid, folder, files, self.handle_uuid_action).pack(fill="x", pady=5, padx=5)
+
+    def handle_uuid_action(self, action, target):
+        """
+        Xử lý sự kiện đổi tên.
+        target: folder_path (nếu convert chapter/manga) hoặc None (nếu all)
+        """
+        files_to_convert = [] # List các file cần đổi tên
+        
+        if action == "convert_chapter":
+            if target in self.non_uuid_groups:
+                files_to_convert.extend(self.non_uuid_groups[target])
+                
+        elif action == "convert_manga":
+            # Target là chapter path -> lấy parent là Manga path
+            manga_dir = os.path.dirname(target)
+            # Tìm tất cả key (chapter path) bắt đầu bằng manga_dir
+            for folder, files in self.non_uuid_groups.items():
+                if folder.startswith(manga_dir):
+                    files_to_convert.extend(files)
+                    
+        elif action == "convert_all":
+            if not messagebox.askyesno("Confirm", "Convert ALL filenames in Output to UUID?\nThis cannot be undone."):
+                return
+            for files in self.non_uuid_groups.values():
+                files_to_convert.extend(files)
+
+        if not files_to_convert: return
+
+        # Chạy process đổi tên ở background
+        threading.Thread(target=self._convert_files_to_uuid, args=(files_to_convert,), daemon=True).start()
+
+    def _convert_files_to_uuid(self, file_list):
+        count = 0
+        total = len(file_list)
+        self.after(0, lambda: self.btn_convert_all.configure(state="disabled", text="CONVERTING..."))
+        
+        for old_path in file_list:
+            if os.path.exists(old_path):
+                try:
+                    dirname = os.path.dirname(old_path)
+                    ext = os.path.splitext(old_path)[1]
+                    new_name = f"{uuid.uuid4().hex}{ext}"
+                    new_path = os.path.join(dirname, new_name)
+                    
+                    os.rename(old_path, new_path)
+                    count += 1
+                    
+                    # Update Progress log visual
+                    if count % 10 == 0:
+                        self.after(0, lambda c=count, t=total: self.lbl_uuid_status.configure(text=f"Converted: {c}/{t}"))
+                        
+                except Exception as e:
+                    print(f"Error renaming {old_path}: {e}")
+
+        self.after(0, lambda: self.log(f"Converted {count}/{total} files to UUID."))
+        self.after(0, lambda: self.lbl_uuid_status.configure(text="Conversion Finished."))
+        self.after(0, lambda: self.btn_convert_all.configure(state="normal", text="CONVERT EVERYTHING TO UUID"))
+        self.after(0, lambda: messagebox.showinfo("Done", f"Converted {count} files successfully!"))
+        
+        # Auto Rescan để update UI
+        self.after(0, self.start_scan_uuid)
+
+
+    # --- TAB 2: CLEANER LOGIC (MULTI-THREADED) ---
     def start_scan_duplicates(self):
         output_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "output")
         if not os.path.exists(output_dir):
@@ -362,20 +566,12 @@ class MangaApp(ctk.CTk):
         self.btn_scan.configure(state="disabled", text="SCANNING...")
         self.log("Starting duplicate scan...")
         self.lbl_scan_status.configure(text="Scanning... Please wait.")
-        
-        # Clear cũ
-        for widget in self.scroll_cleaner.winfo_children():
-            widget.destroy()
+        for widget in self.scroll_cleaner.winfo_children(): widget.destroy()
         
         threading.Thread(target=self._scan_process, args=(output_dir,), daemon=True).start()
 
     def _scan_process(self, root_dir):
-        """
-        [UPDATE] Quét file trùng sử dụng Đa luồng (Multi-threading) để tăng tốc độ.
-        """
-        image_hashes = {} # {hash: [paths]}
-        
-        # 1. Thu thập tất cả file trước (Việc này rất nhanh)
+        image_hashes = {} 
         all_files = []
         self.after(0, lambda: self.log("Indexing files..."))
         for dirpath, _, filenames in os.walk(root_dir):
@@ -384,48 +580,38 @@ class MangaApp(ctk.CTk):
                     all_files.append(os.path.join(dirpath, f))
         
         total_files = len(all_files)
-        self.after(0, lambda: self.log(f"Found {total_files} images. Hashing concurrently..."))
+        self.after(0, lambda: self.log(f"Found {total_files} images. Hashing..."))
 
         processed = 0
-        max_workers = 8 # Số luồng song song (8 là con số an toàn cho Disk I/O)
-
-        # 2. Hash files sử dụng ThreadPoolExecutor
+        max_workers = 8 
         with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
-            # Map future -> file_path
             future_to_path = {executor.submit(get_file_hash, p): p for p in all_files}
-
             for future in concurrent.futures.as_completed(future_to_path):
                 fpath = future_to_path[future]
                 try:
                     h = future.result()
                     if h:
-                        if h in image_hashes:
-                            image_hashes[h].append(fpath)
-                        else:
-                            image_hashes[h] = [fpath]
-                except Exception as e:
-                    print(f"Error hashing {fpath}: {e}")
+                        if h in image_hashes: image_hashes[h].append(fpath)
+                        else: image_hashes[h] = [fpath]
+                except: pass
 
                 processed += 1
-                # Chỉ update UI mỗi 50 file để tránh lag giao diện
                 if processed % 50 == 0 or processed == total_files:
                     perc = processed / total_files
                     msg = f"Scanning: {processed}/{total_files}"
                     self.after(0, lambda v=perc: self.progress_bar.set(v))
                     self.after(0, lambda t=msg: self.lbl_scan_status.configure(text=t))
 
-        # 3. Filter duplicates (len > 1)
         self.duplicate_groups = {k: v for k, v in image_hashes.items() if len(v) > 1}
         self.after(0, self._render_duplicates)
 
     def _render_duplicates(self):
         count_groups = len(self.duplicate_groups)
         count_files = sum(len(v) for v in self.duplicate_groups.values())
-        
         self.log(f"Scan finished. Found {count_groups} groups ({count_files} files).")
         self.lbl_scan_status.configure(text=f"Found {count_groups} duplicate groups.")
         self.progress_bar.set(1.0)
-        self.btn_scan.configure(state="normal", text="SCAN 'output' FOLDER")
+        self.btn_scan.configure(state="normal", text="SCAN 'output'")
 
         if count_groups == 0:
             ctk.CTkLabel(self.scroll_cleaner, text="No duplicates found!", font=("Roboto", 16)).pack(pady=50)
@@ -435,22 +621,15 @@ class MangaApp(ctk.CTk):
             DuplicateGroupRow(self.scroll_cleaner, h_val, paths, self.handle_duplicate_action).pack(fill="x", pady=5, padx=5)
 
     def handle_duplicate_action(self, action, hash_val):
-        """Xử lý hành động cho 1 nhóm cụ thể"""
         if hash_val not in self.duplicate_groups: return
         paths = self.duplicate_groups[hash_val]
-        
         files_to_delete = []
-        
         if action == "keep_one":
-            # Giữ lại file đầu tiên (thường là file cha hoặc file cũ hơn tùy sort)
             files_to_delete = paths[1:] 
-            kept = paths[0]
-            self.log(f"Keeping: {os.path.basename(kept)}")
-        
+            self.log(f"Keeping: {os.path.basename(paths[0])}")
         elif action == "delete_all":
             files_to_delete = paths
             
-        # Execute delete
         deleted_count = 0
         for p in files_to_delete:
             try:
@@ -458,10 +637,7 @@ class MangaApp(ctk.CTk):
                 deleted_count += 1
             except Exception as e:
                 self.log(f"Err deleting {os.path.basename(p)}: {e}")
-
         self.log(f"Deleted {deleted_count} files.")
-        
-        # Update UI: Remove row
         del self.duplicate_groups[hash_val]
         for widget in self.scroll_cleaner.winfo_children():
             if isinstance(widget, DuplicateGroupRow) and widget.hash_val == hash_val:
@@ -469,23 +645,15 @@ class MangaApp(ctk.CTk):
                 break
 
     def apply_all_duplicates(self, action):
-        """Xử lý toàn bộ"""
         if not self.duplicate_groups: return
-        
         msg = "Are you sure you want to " + ("DELETE ALL duplicates?" if action=="delete_all" else "Keep only 1 file per group?")
-        if not messagebox.askyesno("Confirm", msg):
-            return
-
-        # Copy keys to avoid runtime error during modification
+        if not messagebox.askyesno("Confirm", msg): return
         all_hashes = list(self.duplicate_groups.keys())
-        for h in all_hashes:
-            self.handle_duplicate_action(action, h)
-        
+        for h in all_hashes: self.handle_duplicate_action(action, h)
         messagebox.showinfo("Done", "Clean up completed!")
-        self.start_scan_duplicates() # Rescan to confirm
+        self.start_scan_duplicates()
 
-    # --- SEARCH & LOGIC METHODS (OLD) ---
-
+    # --- TAB 1: SEARCH & DOWNLOAD LOGIC ---
     def log(self, msg):
         self.textbox_log.insert("end", ">> " + str(msg) + "\n")
         self.textbox_log.see("end")
@@ -496,29 +664,21 @@ class MangaApp(ctk.CTk):
     def update_preview_image(self, image_source):
         try:
             if isinstance(image_source, str):
-                if os.path.isfile(image_source): 
-                    pil_img = Image.open(image_source)
-                else: 
-                    pil_img = load_image_from_url(image_source, size=None)
-            else:
-                pil_img = image_source 
-
+                if os.path.isfile(image_source): pil_img = Image.open(image_source)
+                else: pil_img = load_image_from_url(image_source, size=None)
+            else: pil_img = image_source 
             if pil_img:
                 pil_img.thumbnail((150, 210), Image.Resampling.LANCZOS)
                 ctk_img = ctk.CTkImage(light_image=pil_img, dark_image=pil_img, size=pil_img.size)
                 self.lbl_preview.configure(image=ctk_img, text="")
-        except Exception as e:
-            print(f"Preview error: {e}")
+        except: pass
 
     def start_search(self):
         query = self.entry_search.get().strip()
         if not query: return
-        
-        # Switch to search tab automatically
         self.tab_view.set("Search & Download")
-        
         self.log(f"Searching: {query}...")
-        self.clear_results()
+        for w in self.scroll_results.winfo_children(): w.destroy()
         self.btn_search.configure(state="disabled")
         threading.Thread(target=self._search_thread, args=(query,), daemon=True).start()
 
@@ -533,12 +693,8 @@ class MangaApp(ctk.CTk):
         finally:
             self.after(0, lambda: self.btn_search.configure(state="normal"))
 
-    def clear_results(self):
-        for widget in self.scroll_results.winfo_children():
-            widget.destroy()
-
     def render_results(self, manga_list, query=""):
-        self.clear_results()
+        for w in self.scroll_results.winfo_children(): w.destroy()
         if not manga_list:
             ctk.CTkLabel(self.scroll_results, text="No results found.", font=("Roboto", 16)).pack(pady=50)
             return
@@ -551,19 +707,15 @@ class MangaApp(ctk.CTk):
         if choice == "Rating": sorted_list.sort(key=lambda x: x['rating'], reverse=True)
         elif choice == "Follows": sorted_list.sort(key=lambda x: x['follows'], reverse=True)
         elif choice == "Year": sorted_list.sort(key=lambda x: str(x['year']) if x['year'] else "0", reverse=True)
-        
-        current_query = self.entry_search.get().strip()
-        self.render_results(sorted_list, current_query)
+        self.render_results(sorted_list, self.entry_search.get().strip())
 
     def on_manga_selected(self, manga_data):
         self.current_manga = manga_data
         self.lbl_selected.configure(text=f"{manga_data['title']}")
         self.log(f"Selected: {manga_data['title']}")
-        
         self.lbl_status_detail.configure(text="Cover Art")
         if manga_data['cover_url']:
             threading.Thread(target=lambda: self.after(0, lambda: self.update_preview_image(manga_data['cover_url'])), daemon=True).start()
-
         self.opt_lang.set("-")
         self.opt_lang.configure(values=[])
         self.btn_download.configure(state="disabled")
@@ -573,7 +725,6 @@ class MangaApp(ctk.CTk):
         langs = self.api.get_available_languages(self.current_manga['id'])
         prio = ['vi', 'en']
         langs = sorted(list(langs), key=lambda x: (x not in prio, x))
-        
         def update():
             if langs:
                 self.opt_lang.configure(values=langs)
@@ -600,13 +751,11 @@ class MangaApp(ctk.CTk):
             if count > 0: self.log(f"Found {count} chapters in '{lang}'.")
         self.after(0, update)
 
-    # --- DOWNLOAD LOGIC ---
     def start_download(self):
         if not self.current_manga or not hasattr(self, 'chapters') or self.is_downloading: return
         self.is_downloading = True
         self.btn_download.configure(state="disabled", text="DOWNLOADING...", fg_color="gray")
         self.entry_search.configure(state="disabled")
-        
         threading.Thread(target=self._download_process, daemon=True).start()
 
     def _download_process(self):
@@ -614,50 +763,35 @@ class MangaApp(ctk.CTk):
         current_dir = os.path.dirname(os.path.abspath(__file__))
         save_dir = os.path.join(current_dir, "output", manga_name)
         create_folder(save_dir)
-
         total_chapters = len(self.chapters)
         self.after(0, lambda: self.log(f"Starting download: {manga_name}"))
-
         max_workers = 3 
-        
         for i, chap in enumerate(self.chapters):
             chap_num = chap['chapter']
             chap_dir_name = f"Chapter {chap_num}"
             chap_path = os.path.join(save_dir, chap_dir_name)
-            
             progress_val = i / total_chapters
             self.after(0, lambda v=progress_val: self.progress_bar.set(v))
-
             if os.path.exists(chap_path) and os.listdir(chap_path):
                 self.after(0, lambda c=chap_num: self.log(f"Skipping Chap {c} (Existed)"))
                 continue
-            
             create_folder(chap_path)
             self.after(0, lambda c=chap_num: self.log(f"Fetching URLs Chap {c}..."))
-            
             img_urls = self.api.get_chapter_images(chap['id'])
             total_imgs = len(img_urls)
-            
             if total_imgs == 0:
                 self.after(0, lambda c=chap_num: self.log(f"Warning: No images in Chap {c}"))
                 continue
-
             self.after(0, lambda c=chap_num, t=total_imgs: self.set_status_detail(f"Downloading Ch.{c} ({t} images)..."))
-
             with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
                 future_to_url = {}
                 for idx, url in enumerate(img_urls):
                     ext = url.split('.')[-1]
-                    
-                    if self.switch_uuid.get() == 1:
-                        file_name = f"{uuid.uuid4().hex}.{ext}"
-                    else:
-                        file_name = f"{idx+1:03d}.{ext}"
-                        
+                    if self.switch_uuid.get() == 1: file_name = f"{uuid.uuid4().hex}.{ext}"
+                    else: file_name = f"{idx+1:03d}.{ext}"
                     full_path = os.path.join(chap_path, file_name)
                     future = executor.submit(self._download_single_image, url, full_path)
                     future_to_url[future] = (file_name, chap_num, idx+1, total_imgs, full_path)
-
                 for future in concurrent.futures.as_completed(future_to_url):
                     fname, c_num, idx, t_imgs, fpath = future_to_url[future]
                     try:
@@ -668,9 +802,7 @@ class MangaApp(ctk.CTk):
                             self.after(0, lambda p=fpath: self.update_preview_image(p))
                     except Exception as exc:
                         self.after(0, lambda e=str(exc): self.log(f"Err: {e}"))
-            
             self.after(0, lambda c=chap_num: self.log(f"Done Chap {c}"))
-
         self.is_downloading = False
         self.after(0, lambda: self.progress_bar.set(1.0))
         self.after(0, lambda: self.set_status_detail("Download Completed!"))
