@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Analysis Result</title>
+    <style>
+        body { font-family: 'Segoe UI', sans-serif; max-width: 1000px; margin: 0 auto; padding: 20px; color: #333; }
+        .header { display: flex; gap: 20px; margin-bottom: 30px; border-bottom: 2px solid #eee; padding-bottom: 20px; }
+        .header img { width: 150px; border-radius: 8px; }
+        .wc-container { text-align: center; margin: 30px 0; border: 1px solid #ddd; padding: 10px; border-radius: 8px; background: white; }
+        .wc-container img { max-width: 100%; }
+        
+        .trigger-box { background: #fff5f5; border: 1px solid #fc8181; padding: 20px; border-radius: 8px; margin-top: 20px; }
+        .trigger-title { color: #c53030; font-weight: bold; font-size: 1.2em; margin-bottom: 15px; }
+        .trigger-list { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 10px; }
+        .tag { background: #fed7d7; color: #9b2c2c; padding: 5px 12px; border-radius: 20px; font-weight: bold; font-size: 0.9em; }
+        .count { background: white; padding: 2px 6px; border-radius: 50%; font-size: 0.8em; margin-left: 5px; border: 1px solid #e53e3e; }
+        
+        .back-btn { display: inline-block; margin-bottom: 20px; text-decoration: none; color: #555; }
+    </style>
+</head>
+<body>
+    <a href="/" class="back-btn">← Quay lại danh sách</a>
+    
+    <div class="header">
+        <img src="{{ manga.images.jpg.image_url }}" alt="Cover">
+        <div>
+            <h1>{{ manga.title }}</h1>
+            <p>{{ manga.synopsis[:300] }}...</p>
+            <p><b>Tổng số Reviews đã quét:</b> {{ total_reviews }}</p>
+        </div>
+    </div>
+
+    <h2>1. Đám mây từ khóa (WordCloud)</h2>
+    <p><i>Các từ màu đỏ là từ khóa nhạy cảm/tiêu cực được phát hiện.</i></p>
+    <div class="wc-container">
+        {% if wc_image %}
+            <img src="{{ url_for('static', filename=wc_image) }}" alt="WordCloud">
+        {% else %}
+            <p>Không đủ dữ liệu để tạo WordCloud.</p>
+        {% endif %}
+    </div>
+
+    <div class="trigger-box">
+        <div class="trigger-title">⚠️ Cảnh báo nội dung (Phát hiện từ Reviews)</div>
+        <p>Các từ khóa sau đây xuất hiện với tần suất cao trong nhận xét của độc giả:</p>
+        
+        {% if triggers %}
+            <ul class="trigger-list">
+                {% for word, count in triggers %}
+                <li class="tag">
+                    {{ word }} <span class="count">{{ count }}</span>
+                </li>
+                {% endfor %}
+            </ul>
+        {% else %}
+            <p style="color: green;">Không phát hiện từ khóa nhạy cảm nghiêm trọng nào.</p>
+        {% endif %}
+    </div>
+</body>
+</html>
